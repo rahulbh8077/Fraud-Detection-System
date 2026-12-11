@@ -1,0 +1,262 @@
+================================================================================
+                        FRAUDSHIELD AI ENTERPRISE
+    AI-Powered Financial Risk Intelligence, Hybrid Rules & Case Management
+                     SYSTEM & PROJECT DESIGN DOCUMENT
+================================================================================
+
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+FraudShield AI Enterprise is a full-stack, production-oriented financial fraud
+detection and risk intelligence platform engineered to evaluate PaySim-style
+monetary transactions in real time and across high-volume batch workloads. By
+unifying probabilistic Machine Learning (ML) inference with a deterministic
+Hybrid Business Rules Engine, SHAP-based Explainable AI (XAI), SQLite-backed
+Analyst Case Management, and a responsive React 19 Single-Page Application (SPA),
+the platform delivers sub-second risk scoring, transparent decision rationale,
+and end-to-end compliance auditability.
+
+Core Value Proposition:
+  - Hybrid Risk Intelligence: Combines supervised ML probability estimation with
+    hard-coded regulatory guardrails to eliminate single-point detection blind
+    spots.
+  - Leakage-Free Feature Engineering: Derives row-local behavioral and balance
+    reconciliation signals without relying on future or target-leaked data.
+  - Actionable Explainability: Translates complex tree-ensemble predictions
+    into ranked SHAP feature attributions and human-readable risk narratives.
+  - Closed-Loop Operations: Automatically escalates high-risk alerts into a
+    persistent incident queue for fraud analyst triage, investigation, and
+    audit-ready CSV/XLSX reporting.
+
+
+2. PROBLEM STATEMENT & DESIGN OBJECTIVES
+--------------------------------------------------------------------------------
+Digital payment ecosystems face severe operational challenges: extreme class
+imbalance (only ~1.34% fraudulent transactions in the benchmark 100,000-row
+dataset), evolving adversarial patterns, high false-positive review costs, and
+strict regulatory mandates requiring explainable automated decisions.
+
+Key Architectural Objectives:
+  1. High Recall & Precision-Recall Optimization: Prioritize PR-AUC and Recall
+     over naive accuracy so rare fraudulent transfers are captured without
+     overwhelming compliance teams.
+  2. Deterministic Safety Guarantees: Enforce non-negotiable business rules
+     (e.g., blocking high-value drains to empty destination accounts) even if
+     an unseen pattern shifts statistical distributions.
+  3. Zero Train-Serve Skew & Zero Data Leakage: Encapsulate imputation, scaling,
+     and encoding inside a serialized scikit-learn Pipeline artifact alongside
+     stateless, row-local feature engineering.
+  4. Modular, Container-Ready Architecture: Separate REST API orchestration,
+     ML training, inference, XAI, case persistence, and frontend visualization
+     into clean, testable modules.
+
+
+3. SYSTEM ARCHITECTURE & COMPONENT TOPOLOGY
+--------------------------------------------------------------------------------
+FraudShield AI follows a decoupled four-tier micro-architecture orchestrated
+via FastAPI (app/main.py) and containerized with Docker & Docker Compose:
+
+  [A] Presentation & Client Layer
+      - Primary UI: React 19 + TypeScript + Vite SPA (frontend/src/App.tsx)
+        featuring 15 routed operational views including Dashboard, Transaction
+        Analyzer, Dataset Uploader, Case Management, Rules Engine, Explainable
+        AI, Model Performance, Fraud Analytics, Risk Monitoring, Reports, and
+        System Health. Styled with Tailwind CSS and Recharts visualizations.
+      - Secondary UI: Legacy Streamlit operational dashboard (dashboard/app.py)
+        exposed on port 8501 via docker-compose.yml.
+      - External Consumers: Typed Axios client (frontend/src/api/client.ts) and
+        third-party REST integrations via OpenAPI/Swagger (/api/docs) and ReDoc.
+
+  [B] API Gateway & Validation Layer (app/main.py)
+      - High-concurrency FastAPI server with CORSMiddleware and Pydantic v2
+        schema enforcement.
+      - Strict payload constraints (non-negative amounts/balances and validated
+        transaction types: CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER).
+      - Serves compiled frontend static assets from frontend/dist alongside
+        REST endpoints on port 8000.
+
+  [C] Core Risk Intelligence Layer (src/)
+      - src/features.py: Stateless, row-local feature engineering transformer.
+      - src/predict.py: Model artifact loader, probability scorer, risk band
+        mapper, heuristic explainer, and batch dataframe scorer.
+      - src/rules_engine.py: Configurable rule registry (RULE-001 to RULE-004)
+        and composite decision matrix aggregator.
+      - src/shap_explainer.py: SHAP TreeExplainer integration with One-Hot
+        Encoding aggregation and heuristic fallback attribution.
+      - src/analytics.py & src/report_generator.py: Statistical profiling and
+        multi-sheet OpenPyXL Excel / UTF-8 CSV report builders.
+
+  [D] Persistence & Artifact Layer
+      - Serialized Model Artifact: models/fraud_detection_model.joblib
+      - Evaluation Benchmarks: reports/model_metrics.json
+      - Operational Case Store: SQLite3 database at data/cases.db managed by
+        src/case_manager.py.
+
+
+4. DATA INGESTION, VALIDATION & FEATURE ENGINEERING DESIGN
+--------------------------------------------------------------------------------
+Before training or batch scoring, datasets undergo automated schema validation
+and data-quality auditing in src/data_preprocessing.py:
+  - validate_paysim(): Verifies presence of the 7 core PaySim columns (step,
+    type, amount, oldbalanceOrg, newbalanceOrig, oldbalanceDest, newbalanceDest)
+    plus isFraud when training, rejects negative amounts, and validates
+    transaction categories against VALID_TYPES.
+  - quality_report(): Profiles row/column counts, missing values, duplicate
+    rows, infinite numeric values, and numerical/categorical column lists.
+  - Column Mapping Support: Batch endpoints (/upload/analyze, /reports/*)
+    accept JSON column_mapping payloads to normalize heterogeneous client CSV
+    or XLSX headers into the canonical PaySim schema.
+
+Row-Local Feature Engineering (src/features.py):
+To ensure batch-independent inference and zero future-data leakage, seven
+domain-engineered features are derived per transaction alongside the 7 raw
+inputs (14 input features total: 13 numeric + 1 categorical 'type'):
+  1. log_amount               : log1p(clipped amount) to normalize heavy tails.
+  2. origin_balance_change    : oldbalanceOrg - newbalanceOrig.
+  3. destination_balance_change: newbalanceDest - oldbalanceDest.
+  4. origin_balance_error     : |oldbalanceOrg - amount - newbalanceOrig|.
+  5. destination_balance_error: |oldbalanceDest + amount - newbalanceDest|.
+  6. amount_to_origin_balance : amount / oldbalanceOrg (NaN-safe when zero).
+  7. unusually_high_amount    : Binary indicator for amount >= $100,000.
+
+
+5. MACHINE LEARNING PIPELINE, BENCHMARKING & MODEL SELECTION
+--------------------------------------------------------------------------------
+The reproducible offline training pipeline (src/train.py) prevents data leakage
+by performing a stratified 80/20 train-test split (random_state=42) prior to
+fitting any preprocessing transformers.
+
+Preprocessing ColumnTransformer:
+  - Numerical Pipeline (13 features): SimpleImputer(strategy="median") followed
+    by StandardScaler().
+  - Categorical Pipeline ('type'): SimpleImputer(strategy="most_frequent")
+    followed by OneHotEncoder(handle_unknown="ignore").
+
+Multi-Model Candidate Benchmarking (100,000 transactions; 1.343% fraud rate):
+Four scikit-learn classifiers are trained and evaluated on the held-out 20,000
+transaction test split, with automated winner selection maximizing (PR-AUC,
+Recall):
+
+  Algorithm                  | Accuracy | Precision | Recall |  F1    | ROC-AUC | PR-AUC
+  ---------------------------+----------+-----------+--------+--------+---------+-------
+  Random Forest (Selected)   |  99.38%  |  74.83%   | 80.67% | 77.64% |  0.9905 | 0.8107
+  Logistic Regression        |  98.10%  |  41.49%   | 99.63% | 58.58% |  0.9975 | 0.7986
+  Decision Tree              |  99.17%  |  62.03%   | 97.77% | 75.90% |  0.9868 | 0.7879
+  HistGradientBoosting       |  99.37%  |  73.99%   | 81.41% | 77.52% |  0.9974 | 0.7842
+
+Selected Random Forest Confusion Matrix (Test Split n = 20,000):
+  True Negatives: 19,658 | False Positives: 73 | False Negatives: 52 | True Positives: 217
+
+The winning pipeline, probability thresholds (low=0.30, high=0.70), and
+metadata are serialized to models/fraud_detection_model.joblib, while ROC/PR
+curves, feature importances, type breakdowns, and daily step-bucket trends are
+published to reports/model_metrics.json.
+
+
+6. HYBRID RULES ENGINE & COMPOSITE DECISION MATRIX
+--------------------------------------------------------------------------------
+Probabilistic ML scores (converted to a 0-100 risk_score) are fused with
+deterministic business rules in src/rules_engine.py:
+
+Active Enterprise Rules Registry (DEFAULT_RULES):
+  - RULE-001 [CRITICAL -> BLOCK]: High-Value Drain to Empty Destination.
+    Triggers when type is TRANSFER or CASH_OUT, amount >= $50,000, and
+    newbalanceDest == $0.00.
+  - RULE-002 [HIGH -> MANUAL_REVIEW]: Complete Origin Account Depletion.
+    Triggers when oldbalanceOrg > $50,000, amount >= 95% of origin balance,
+    and remaining balance <= 5%.
+  - RULE-003 [MEDIUM -> CHALLENGE]: Ultra Large Amount Threshold.
+    Triggers step-up 2FA/OTP verification for single transactions >= $300,000.
+  - RULE-004 [HIGH -> MANUAL_REVIEW]: Severe Balance Computation Inconsistency.
+    Triggers when origin or destination balance reconciliation error > $10,000.
+
+Composite Decision Hierarchy (BLOCK > MANUAL_REVIEW > CHALLENGE > ALLOW):
+  - BLOCK         : Triggered by any BLOCK rule OR ML risk_score >= 85.
+  - MANUAL_REVIEW : Triggered by any MANUAL_REVIEW rule OR ML risk_score >= 60.
+  - CHALLENGE     : Triggered by any CHALLENGE rule OR ML risk_score >= 35.
+  - ALLOW         : Score < 35 and zero active rule violations.
+
+
+7. EXPLAINABLE AI (XAI) & COMPLIANCE TRANSPARENCY
+--------------------------------------------------------------------------------
+Every single-transaction prediction invokes src/shap_explainer.py alongside
+heuristic risk factor generation in src/predict.py:
+  - SHAP TreeExplainer: Extracts transformed feature values via the pipeline's
+    ColumnTransformer, computes class-1 (Fraud) Shapley values, and aggregates
+    One-Hot Encoded 'type' dummy contributions back to the canonical 'type'
+    feature.
+  - Fallback Attribution: Automatically degrades to perturbation/coefficient
+    heuristic attribution if a non-tree estimator is selected.
+  - Normalized Output: Returns ranked feature_label, raw value, shap_value,
+    contribution_percentage, and directional impact (INCREASES_RISK,
+    DECREASES_RISK, NEUTRAL) for regulatory and analyst review.
+
+
+8. ANALYST CASE MANAGEMENT & AUDIT LIFECYCLE
+--------------------------------------------------------------------------------
+When compute_composite_decision() sets requires_analyst_review=True (BLOCK or
+MANUAL_REVIEW), src/predict.py automatically invokes src/case_manager.py to
+persist an investigation ticket in data/cases.db:
+  - Auto-Assigned Metadata: Generates sequential CASE-YYYY-NNNN identifiers,
+    transaction reference IDs, serialized triggered_rules_json, and priority
+    levels (CRITICAL for BLOCK or score >= 85; HIGH for score >= 60; MEDIUM
+    otherwise).
+  - Investigation Lifecycle: Cases enter as PENDING_REVIEW and transition via
+    PATCH /cases/{case_number} across operational states (PENDING_REVIEW,
+    UNDER_INVESTIGATION, RESOLVED_LEGITIMATE, CONFIRMED_FRAUD) with analyst
+    assignment, investigation notes, and formal verdicts.
+
+
+9. API DESIGN, BATCH PROCESSING & REPORTING ENGINE
+--------------------------------------------------------------------------------
+Key REST Endpoints Exposed by FastAPI (app/main.py):
+  - System & Model : GET /health, GET /model-info, GET /model-info/summary
+  - Scoring        : POST /predict, POST /predict/batch (paginated)
+  - Data Ingestion : POST /upload/validate, POST /upload/analyze
+  - Rules & Cases  : GET /rules, POST /rules/evaluate, GET /cases,
+                     GET /cases/metrics, GET/PATCH /cases/{case_number}
+  - Analytics      : GET /analytics/overview, /feature-importance,
+                     /confusion-matrix, /roc-curve, /pr-curve
+  - Audit Exports  : POST /reports/download-csv, POST /reports/download-xlsx
+
+Enterprise Reporting (src/report_generator.py):
+Excel exports generate structured multi-sheet OpenPyXL workbooks containing:
+(1) Predictions (full scored ledger), (2) High Risk (HIGH/CRITICAL sorted by
+probability), (3) Summary (KPI totals and timestamps), and (4) By Type
+(segmented risk breakdown).
+
+
+10. DEPLOYMENT, CONTAINERIZATION & QUALITY ASSURANCE
+--------------------------------------------------------------------------------
+  - Containerization: Dockerfile (python:3.11-slim) installs dependencies from
+    requirements.txt and launches Uvicorn on port 8000. docker-compose.yml
+    mounts ./models and ./reports volumes across both the FastAPI service
+    (port 8000) and Streamlit dashboard (port 8501).
+  - Automated Testing: Verified with Pytest and HTTPX across tests/test_api.py,
+    tests/test_prediction.py, and tests/test_preprocessing.py covering schema
+    validation, preprocessing integrity, prediction outputs, and API routes.
+
+
+11. ENTERPRISE LIMITATIONS & STRATEGIC ROADMAP
+--------------------------------------------------------------------------------
+  - Streaming Ingestion: Extend batch/REST ingestion with Apache Kafka or AWS
+    Kinesis consumers for stateful velocity features across sliding time windows.
+  - Probability Calibration: Apply Platt Scaling or Isotonic Regression so
+    predicted probabilities map directly to expected monetary loss.
+  - Security & Governance: Add OAuth2/OIDC JWT authentication, Role-Based Access
+    Control (RBAC), and database-backed dynamic rule authoring.
+
+
+12. IMPACTFUL KEYWORDS & DOMAIN TAXONOMY
+--------------------------------------------------------------------------------
+Financial Fraud Detection | Real-Time Risk Scoring | Hybrid Rules Engine |
+Explainable AI (XAI) | SHAP TreeExplainer | PaySim Transaction Analytics |
+Class-Imbalanced Learning | Precision-Recall AUC (PR-AUC) | Random Forest
+Classifier | Leakage-Free ML Pipeline | Scikit-Learn ColumnTransformer |
+Composite Decision Matrix | Step-Up Authentication (2FA/OTP) | Automated Case
+Management | SQLite Audit Trail | FastAPI Micro-Architecture | Pydantic v2
+Validation | React 19 TypeScript Dashboard | Recharts Visualization | Batch
+Dataset Profiling | OpenPyXL Regulatory Reporting | Docker Containerization
+
+================================================================================
+END OF PROJECT DESIGN DOCUMENT
+================================================================================
