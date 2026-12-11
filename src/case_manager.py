@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(__file__).resolve().parents[1] / "data" / "cases.db"
+_SOURCE_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "cases.db"
+if os.environ.get("VERCEL"):
+    DB_PATH = Path("/tmp/cases.db")
+else:
+    DB_PATH = _SOURCE_DB_PATH
 
 
 def get_connection() -> sqlite3.Connection:
+    if os.environ.get("VERCEL") and not DB_PATH.exists() and _SOURCE_DB_PATH.exists():
+        shutil.copy2(_SOURCE_DB_PATH, DB_PATH)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
