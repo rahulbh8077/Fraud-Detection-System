@@ -15,7 +15,8 @@
 ---
 
 **FraudShield AI Enterprise** is a production-grade, full-stack fraud detection and risk intelligence platform. Combining a trained Machine Learning pipeline with a deterministic Hybrid Rules Engine, SHAP Explainable AI (XAI), SQLite Analyst Case Management, and a 13-page dark-themed React dashboard, FraudShield AI analyzes PaySim-style financial transaction streams in real time.
-Live Link:https://fraud-detection-system-liard.vercel.app/fraud-analytics
+
+- Live Link:https://fraud-detection-system-liard.vercel.app/fraud-analytics
 </div>
 
 > [!WARNING]
