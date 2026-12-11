@@ -462,7 +462,7 @@ async def download_xlsx(file: UploadFile = File(...), column_mapping: str = Form
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
-if _FRONTEND_DIST.exists():
+if (_FRONTEND_DIST / "assets").exists() and (_FRONTEND_DIST / "index.html").exists():
     app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="assets")
 
     @app.get("/", include_in_schema=False)
